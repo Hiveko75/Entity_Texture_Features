@@ -52,19 +52,45 @@ jobs:
           java-version: |
             21
             25
-      - name: Compile main and unit test sources for Java analysis only
+      - name: Run ETF unit tests and collect JaCoCo coverage
         run: |
           target=$(tr -d '[:space:]' < versions/mainProject)
           [[ "$target" =~ ^[0-9.]+-fabric$ ]]
-          bash gradlew ":$target:compileJava" ":$target:compileUnitTestJava" --configure-on-demand --no-daemon
-          classes="versions/$target/build/classes/java"
-          test -f "$classes/main/traben/entity_texture_features/ETFApi.class"
-          test -d "$classes/unitTest"
-          echo "CLASSES=$classes" >> "$GITHUB_ENV"
+          export ETF_TARGET="$target"
+          cat > "$RUNNER_TEMP/coverage.gradle" <<'GRADLE'
+          import org.gradle.api.tasks.testing.Test
+          import org.gradle.testing.jacoco.tasks.JacocoReport
+
+          gradle.afterProject { p ->
+              if (p.path != ":" + System.getenv("ETF_TARGET")) return
+              p.pluginManager.apply("jacoco")
+              p.jacoco.toolVersion = "0.8.14"
+              def tests = p.tasks.named("unitTest", Test).get()
+              def mainSources = p.sourceSets.main
+              def xmlFile = p.layout.buildDirectory.file("reports/jacoco/etf.xml")
+              p.tasks.register("etfCoverage", JacocoReport) {
+                  dependsOn(tests)
+                  executionData(tests)
+                  sourceSets(mainSources)
+                  reports.xml.required.set(true)
+                  reports.xml.outputLocation.set(xmlFile)
+                  reports.html.required.set(false)
+              }
+          }
+          GRADLE
+          bash gradlew --init-script "$RUNNER_TEMP/coverage.gradle" ":$target:etfCoverage" \
+            --configure-on-demand --no-configuration-cache --no-daemon
+          build="versions/$target/build"
+          test -f "$build/classes/java/main/traben/entity_texture_features/ETFApi.class"
+          test -d "$build/classes/java/unitTest"
+          test -s "$build/reports/jacoco/etf.xml"
+          echo "ETF_BUILD=$build" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: analysis-classes
-          path: ${{ env.CLASSES }}/**/*.class
+          name: analysis-inputs
+          path: |
+            ${{ env.ETF_BUILD }}/classes/java/**/*.class
+            ${{ env.ETF_BUILD }}/reports/jacoco/etf.xml
           if-no-files-found: error
           retention-days: 1
 
@@ -91,8 +117,20 @@ jobs:
           echo "Analyzing $BRANCH at $SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: analysis-classes
-          path: ${{ runner.temp }}/etf-classes
+          name: analysis-inputs
+          path: ${{ runner.temp }}/etf-analysis
+      - name: Verify coverage before scanning
+        run: |
+          python3 -I - "$RUNNER_TEMP/etf-analysis/reports/jacoco/etf.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1]).getroot()
+          lines = report.find("./counter[@type='LINE']")
+          if lines is None or int(lines.get("covered", 0)) == 0:
+              sys.exit("JaCoCo reported no covered source lines")
+          print(f"JaCoCo lines: {lines.get('covered')} covered, {lines.get('missed')} missed")
+          PY
       - uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad
       - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
         env:
@@ -105,6 +143,7 @@ jobs:
             -Dsonar.scm.revision=${{ inputs.revision || github.sha }}
             -Dsonar.sources=src/main
             -Dsonar.tests=src/unitTest
-            -Dsonar.java.binaries=${{ runner.temp }}/etf-classes/main
-            -Dsonar.java.test.binaries=${{ runner.temp }}/etf-classes/unitTest
+            -Dsonar.java.binaries=${{ runner.temp }}/etf-analysis/classes/java/main
+            -Dsonar.java.test.binaries=${{ runner.temp }}/etf-analysis/classes/java/unitTest
+            -Dsonar.coverage.jacoco.xmlReportPaths=${{ runner.temp }}/etf-analysis/reports/jacoco/etf.xml
             -Dsonar.qualitygate.wait=true
