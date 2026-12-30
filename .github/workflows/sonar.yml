@@ -1,6 +1,8 @@
 name: SonarQube
 
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
     inputs:
       branch:
@@ -16,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sonar-${{ inputs.branch }}
+  group: sonar-${{ inputs.branch || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -27,20 +29,20 @@ jobs:
     steps:
       - name: Validate the requested branch and revision
         env:
-          BRANCH: ${{ inputs.branch }}
-          SHA: ${{ inputs.revision }}
+          BRANCH: ${{ inputs.branch || github.ref_name }}
+          SHA: ${{ inputs.revision || github.sha }}
         run: |
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$BRANCH" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$ ]]
           git check-ref-format "refs/heads/$BRANCH"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: refs/heads/${{ inputs.branch }}
+          ref: refs/heads/${{ inputs.branch || github.ref_name }}
           persist-credentials: false
           submodules: recursive
       - name: Check the source revision
         env:
-          SHA: ${{ inputs.revision }}
+          SHA: ${{ inputs.revision || github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$SHA"
           echo "Preparing analysis bytecode for $SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -50,13 +52,14 @@ jobs:
           java-version: |
             21
             25
-      - name: Compile the main source set for Java analysis only
+      - name: Compile main and unit test sources for Java analysis only
         run: |
           target=$(tr -d '[:space:]' < versions/mainProject)
           [[ "$target" =~ ^[0-9.]+-fabric$ ]]
-          bash gradlew ":$target:compileJava" --configure-on-demand --no-daemon
-          classes="versions/$target/build/classes/java/main"
-          test -f "$classes/traben/entity_texture_features/ETFApi.class"
+          bash gradlew ":$target:compileJava" ":$target:compileUnitTestJava" --configure-on-demand --no-daemon
+          classes="versions/$target/build/classes/java"
+          test -f "$classes/main/traben/entity_texture_features/ETFApi.class"
+          test -d "$classes/unitTest"
           echo "CLASSES=$classes" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -75,13 +78,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: refs/heads/${{ inputs.branch }}
+          ref: refs/heads/${{ inputs.branch || github.ref_name }}
           persist-credentials: false
           fetch-depth: 0
       - name: Verify the branch still points to the requested commit
         env:
-          SHA: ${{ inputs.revision }}
-          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ inputs.revision || github.sha }}
+          BRANCH: ${{ inputs.branch || github.ref_name }}
         run: |
           test "$(git rev-parse HEAD)" = "$SHA"
           test ! -f sonar-project.properties
@@ -98,9 +101,10 @@ jobs:
           args: >
             -Dsonar.organization=hiveko75
             -Dsonar.projectKey=Hiveko75_Entity_Texture_Features
-            -Dsonar.branch.name=${{ inputs.branch }}
-            -Dsonar.scm.revision=${{ inputs.revision }}
+            -Dsonar.branch.name=${{ inputs.branch || github.ref_name }}
+            -Dsonar.scm.revision=${{ inputs.revision || github.sha }}
             -Dsonar.sources=src/main
             -Dsonar.tests=src/unitTest
-            -Dsonar.java.binaries=${{ runner.temp }}/etf-classes
+            -Dsonar.java.binaries=${{ runner.temp }}/etf-classes/main
+            -Dsonar.java.test.binaries=${{ runner.temp }}/etf-classes/unitTest
             -Dsonar.qualitygate.wait=true
