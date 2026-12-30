@@ -1,0 +1,106 @@
+name: SonarQube
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Existing branch on this fork to analyze
+        required: true
+        type: string
+      revision:
+        description: Expected full commit SHA at the tip of that branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonar-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  bytecode:
+    if: github.repository == 'Hiveko75/Entity_Texture_Features' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate the requested branch and revision
+        env:
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ inputs.revision }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BRANCH" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$ ]]
+          git check-ref-format "refs/heads/$BRANCH"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/${{ inputs.branch }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Check the source revision
+        env:
+          SHA: ${{ inputs.revision }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          echo "Preparing analysis bytecode for $SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            25
+      - name: Compile the main source set for Java analysis only
+        run: |
+          target=$(tr -d '[:space:]' < versions/mainProject)
+          [[ "$target" =~ ^[0-9.]+-fabric$ ]]
+          bash gradlew ":$target:compileJava" --configure-on-demand --no-daemon
+          classes="versions/$target/build/classes/java/main"
+          test -f "$classes/traben/entity_texture_features/ETFApi.class"
+          echo "CLASSES=$classes" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: analysis-classes
+          path: ${{ env.CLASSES }}/**/*.class
+          if-no-files-found: error
+          retention-days: 1
+
+  analyze:
+    needs: bytecode
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/${{ inputs.branch }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the branch still points to the requested commit
+        env:
+          SHA: ${{ inputs.revision }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test ! -f sonar-project.properties
+          echo "Analyzing $BRANCH at $SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: analysis-classes
+          path: ${{ runner.temp }}/etf-classes
+      - uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
+        env:
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          args: >
+            -Dsonar.organization=hiveko75
+            -Dsonar.projectKey=Hiveko75_Entity_Texture_Features
+            -Dsonar.branch.name=${{ inputs.branch }}
+            -Dsonar.scm.revision=${{ inputs.revision }}
+            -Dsonar.sources=src/main
+            -Dsonar.tests=src/unitTest
+            -Dsonar.java.binaries=${{ runner.temp }}/etf-classes
+            -Dsonar.qualitygate.wait=true
