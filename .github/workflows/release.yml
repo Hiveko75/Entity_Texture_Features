@@ -1,15 +1,15 @@
 name: release-pipeline
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
 
 permissions:
   issues: write
 
 jobs:
   build-release-upload:
+    # Dispatch on the reviewed release tag so checkout and changelog use the same ref.
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
     steps:
